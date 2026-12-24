@@ -1,5 +1,7 @@
 import os
 import json
+import time
+from datetime import datetime, timezone
 import requests
 from groq import Groq
 from dotenv import load_dotenv
@@ -8,7 +10,7 @@ from supabase import create_client
 load_dotenv()
 
 supabase = create_client(os.getenv("SUPABASE_URL"), os.getenv("SUPABASE_KEY"))
-groq_client = Groq(api_key=os.getenv("GROQ_API_KEY"))
+groq_client = Groq(api_key=os.getenv("GROQ_API_KEY"), max_retries=5)
 
 API_KEY = os.getenv("FOOTBALL_DATA_API_KEY")
 HEADERS = {"X-Auth-Token": API_KEY}
@@ -22,9 +24,11 @@ TEAM_ID_MAP = {
     "Brighton": 397,
     "Burnley": 328,
     "Chelsea": 61,
+    "Coventry": 1076,
     "Crystal Palace": 354,
     "Everton": 62,
     "Fulham": 63,
+    "Hull": 322,
     "Ipswich": 349,
     "Leeds": 341,
     "Leicester": 338,
@@ -55,7 +59,9 @@ When you write analysis, always use exactly these five sections with these exact
 **Tactical Read**
 **The Verdict**
 
-Keep each section to 2-3 sentences maximum. Be direct. Be cold. Be correct. Never use bullet points. Never use lists. Write in short paragraphs only."""
+Keep each section to 2-3 sentences maximum. Be direct. Be cold. Be correct. Never use bullet points. Never use lists. Write in short paragraphs only.
+
+Use only the facts in the data you are given. Never invent injuries, suspensions, player names, results, streaks, statistics or tactics. You are not given team news, so under **Key Absences** say that no confirmed team news is in the data and that the numbers assume full-strength sides. If form or head to head data is missing, say so in one sentence. Base **Tactical Read** on the expected goals, goal difference and probabilities only."""
 
 
 def get_all_recent_matches(limit=100):
@@ -63,7 +69,13 @@ def get_all_recent_matches(limit=100):
         url = f"{BASE_URL}/competitions/PL/matches"
         params = {"status": "FINISHED", "limit": limit}
         r = requests.get(url, headers=HEADERS, params=params, timeout=10)
+        if r.status_code == 429:
+            # The prediction step just before this uses up the per-minute allowance.
+            print("Football API limit reached, waiting 60s...")
+            time.sleep(60)
+            r = requests.get(url, headers=HEADERS, params=params, timeout=10)
         if r.status_code != 200:
+            print(f"Could not load recent matches: HTTP {r.status_code}")
             return []
         return r.json().get("matches", [])
     except Exception:
@@ -201,12 +213,13 @@ def generate_analysis(prediction, standings, all_matches):
 
     try:
         response = groq_client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
+            model="openai/gpt-oss-120b",
+            reasoning_effort="low",
             messages=[
                 {"role": "system", "content": GAFFER_SYSTEM_PROMPT},
                 {"role": "user", "content": context}
             ],
-            max_tokens=700,
+            max_completion_tokens=1500,
             temperature=0.7,
         )
 
@@ -230,6 +243,7 @@ def generate_all_pending_analysis():
     response = supabase.table("gaffer_predictions")\
         .select("*")\
         .is_("analysis_text", "null")\
+        .gt("kickoff_time", datetime.now(timezone.utc).isoformat())\
         .execute()
 
     predictions = response.data
@@ -239,11 +253,11 @@ def generate_all_pending_analysis():
         return
 
     print(f"Found {len(predictions)} matches needing analysis")
-    print("Fetching league standings...")
-    standings = get_standings()
-
-    print("Fetching all recent PL matches (single API call)...\n")
+    print("Fetching all recent PL matches (single API call)...")
     all_matches = get_all_recent_matches(limit=100)
+
+    print("Fetching league standings...\n")
+    standings = get_standings()
     print(f"Loaded {len(all_matches)} recent matches for form data\n")
 
     for pred in predictions:
