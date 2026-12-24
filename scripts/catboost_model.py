@@ -19,6 +19,7 @@ MODELS_DIR = os.path.join(os.path.dirname(__file__), '..', 'models')
 CSV_FILES = [
     'E0_2021.csv', 'E0_2122.csv', 'E0_2223.csv',
     'E0_2324.csv', 'E0_2425.csv', 'E0_2526.csv',
+    'E0_2627.csv',
 ]
 
 
